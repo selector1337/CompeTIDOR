@@ -1650,6 +1650,292 @@ def visible_users_for(actor, users):
     return [public_user(user) for user in visible]
 
 
+# --- Perfis de acesso personalizados -------------------------------------
+# A user with role "custom" sees only the pages and reports of its profile.
+# The rules are enforced per API route on the server (deny by default), the
+# menu only mirrors them.
+ACCESS_PROFILES_FILE = "access_profiles.json"
+USER_ROLES = {"master", "admin", "manager", "operator", "viewer", "custom"}
+ACCESS_PAGES = [
+    ("dashboard", "Dashboard", "Visão geral"),
+    ("analitico", "Analítico", "Visão geral"),
+    ("alertas", "Alertas", "Visão geral"),
+    ("metas", "Metas de Venda", "Vendas"),
+    ("relatorios", "Relatórios", "Vendas"),
+    ("custos", "Custos", "Vendas"),
+    ("anuncios", "Anúncios", "Anúncios"),
+    ("catalogo", "Catálogo", "Anúncios"),
+    ("anunciar", "Anunciar Produtos", "Anúncios"),
+    ("copiar", "Copiar anúncios", "Anúncios"),
+    ("kits", "Anunciar Kits", "Anúncios"),
+    ("codigos", "Códigos EAN", "Anúncios"),
+    ("compras", "Compras", "Operação"),
+    ("devolucoes", "Devoluções", "Operação"),
+    ("scan", "Scan", "Operação"),
+]
+ACCESS_REPORTS = [
+    ("statistics", "Estatísticas por SKU"),
+    ("sales", "Vendas por período"),
+    ("brand", "Vendas e reposição por marca"),
+    ("replenishment", "Reposição geral de estoque"),
+    ("equalization", "Cobertura e consistência por SKU"),
+    ("official-stores", "Anúncios por loja oficial"),
+    ("price-changes", "Alterações de preço"),
+]
+ACCESS_PAGE_KEYS = {key for key, _label, _group in ACCESS_PAGES}
+ACCESS_REPORT_KEYS = {key for key, _label in ACCESS_REPORTS}
+ACCESS_PROFILES_LOCK = threading.RLock()
+
+
+def access_catalog():
+    return {
+        "pages": [{"key": key, "label": label, "group": group} for key, label, group in ACCESS_PAGES],
+        "reports": [{"key": key, "label": label} for key, label in ACCESS_REPORTS],
+    }
+
+
+def read_access_profiles():
+    profiles = read_json(ACCESS_PROFILES_FILE, [])
+    return [profile for profile in profiles if isinstance(profile, dict) and profile.get("id")] if isinstance(profiles, list) else []
+
+
+def normalize_access_profile(request, existing=None):
+    name = " ".join(str((request or {}).get("name") or "").split())[:60]
+    if not name:
+        raise RuntimeError("Dê um nome ao perfil de acesso.")
+    pages = [key for key in dict.fromkeys((request or {}).get("pages") or []) if key in ACCESS_PAGE_KEYS]
+    reports = [key for key in dict.fromkeys((request or {}).get("reports") or []) if key in ACCESS_REPORT_KEYS]
+    if reports and "relatorios" not in pages:
+        pages.append("relatorios")
+    if "relatorios" in pages and not reports:
+        raise RuntimeError("Escolha ao menos um relatório ou desmarque a página Relatórios.")
+    if not pages:
+        raise RuntimeError("Escolha ao menos uma página para o perfil.")
+    profile = dict(existing or {})
+    profile.update({
+        "id": (existing or {}).get("id") or f"profile-{uuid.uuid4().hex[:8]}",
+        "name": name,
+        "description": " ".join(str((request or {}).get("description") or "").split())[:200],
+        "pages": pages,
+        "reports": reports,
+        "can_edit": bool((request or {}).get("can_edit")),
+        "updated_at": now_label(),
+    })
+    profile.setdefault("created_at", profile["updated_at"])
+    return profile
+
+
+def save_access_profile(request, actor):
+    with ACCESS_PROFILES_LOCK:
+        profiles = read_access_profiles()
+        profile_id = str((request or {}).get("id") or "")
+        existing = next((profile for profile in profiles if profile["id"] == profile_id), None) if profile_id else None
+        if profile_id and not existing:
+            raise RuntimeError("Perfil de acesso não encontrado.")
+        profile = normalize_access_profile(request, existing)
+        if any(other["id"] != profile["id"] and other.get("name", "").lower() == profile["name"].lower() for other in profiles):
+            raise RuntimeError("Já existe um perfil com este nome.")
+        profile["updated_by"] = (actor or {}).get("name") or (actor or {}).get("email") or ""
+        profiles = [profile if other["id"] == profile["id"] else other for other in profiles]
+        if not existing:
+            profiles.append(profile)
+        write_json(ACCESS_PROFILES_FILE, profiles)
+    return profile, profiles
+
+
+def delete_access_profile(profile_id, users):
+    in_use = [user.get("name") or user.get("email") for user in users or []
+              if user.get("role") == "custom" and user.get("profile_id") == profile_id]
+    if in_use:
+        raise RuntimeError(f"O perfil está em uso por: {', '.join(in_use[:5])}. Troque o perfil desses usuários antes de excluir.")
+    with ACCESS_PROFILES_LOCK:
+        profiles = read_access_profiles()
+        remaining = [profile for profile in profiles if profile["id"] != profile_id]
+        if len(remaining) == len(profiles):
+            raise RuntimeError("Perfil de acesso não encontrado.")
+        write_json(ACCESS_PROFILES_FILE, remaining)
+    return remaining
+
+
+def user_access(user):
+    """None for the built-in roles (unchanged behaviour); the profile for custom users."""
+    if (user or {}).get("role") != "custom":
+        return None
+    profile = next((item for item in read_access_profiles() if item["id"] == (user or {}).get("profile_id")), None)
+    if not profile:
+        # A custom user whose profile was removed keeps logging in but sees nothing.
+        return {"profile_id": "", "profile_name": "Perfil não encontrado", "pages": [], "reports": [], "can_edit": False}
+    return {
+        "profile_id": profile["id"], "profile_name": profile.get("name") or "",
+        "pages": list(profile.get("pages") or []), "reports": list(profile.get("reports") or []),
+        "can_edit": bool(profile.get("can_edit")),
+    }
+
+
+def user_with_access(user):
+    if not user:
+        return user
+    access = user_access(user)
+    return {**user, "access": access} if access is not None else user
+
+
+ACCESS_COMMON_GET = {"/api/meta", "/api/dashboard", "/api/catalog", "/api/item-logs", "/api/accounts",
+                     "/api/health", "/api/live", "/api/access-profiles"}
+ACCESS_COMMON_PREFIXES = ("/api/auth/", "/api/async/jobs/", "/api/statistics/jobs/", "/api/reports/jobs/",
+                          "/api/spreadsheet/jobs/")
+ACCESS_COMMON_POST = {"/api/alerts/read", "/api/notifications/config", "/api/notifications/test"}
+# path -> (requirements, write). A requirement is "page" or "report:section".
+ACCESS_GET_RULES = {
+    "/api/customers": (["clientes"], False),
+    "/api/returns": (["devolucoes"], False),
+    "/api/internal-codes": (["codigos"], False),
+    "/api/scan/items": (["scan"], False),
+    "/api/price-schedules/state": (["anuncios"], False),
+    "/api/notifications/telegram/updates": (["alertas"], False),
+}
+ACCESS_POST_RULES = {
+    "/api/analytics/query": (["analitico"], False),
+    "/api/sales-report/query": (["report:sales"], False),
+    "/api/brand-sales-report/query": (["report:brand", "report:replenishment"], False),
+    "/api/purchases/query": (["compras"], False),
+    "/api/purchases/opportunities/query": (["compras"], False),
+    "/api/price-changes/query": (["report:price-changes"], False),
+    "/api/reports/clips/refresh": (["report:equalization"], False),
+    "/api/reports/photos/refresh": (["report:equalization"], False),
+    "/api/reports/descriptions/refresh": (["report:equalization"], False),
+    "/api/reports/official-stores/query": (["report:official-stores"], False),
+    "/api/reports/official-stores/rules": (["report:official-stores"], True),
+    "/api/reports/official-stores/preview": (["report:official-stores"], False),
+    "/api/reports/official-stores/execute": (["report:official-stores"], True),
+    "/api/sales-goals/query": (["metas"], False),
+    "/api/sales-goals/pricing/query": (["metas"], False),
+    "/api/sales-goals/pricing/presets": (["metas"], True),
+    "/api/sales-goals/pricing/save": (["metas"], True),
+    "/api/sales-goals/save": (["metas"], True),
+    "/api/sales-goals/refresh": (["metas"], True),
+    "/api/sales/reconcile": (["dashboard"], True),
+    "/api/costs/save": (["custos"], True),
+    "/api/meli/item/update": (["anuncios"], True),
+    "/api/meli/item/description": (["anuncios", "copiar"], False),
+    "/api/meli/item/pictures": (["anuncios"], True),
+    "/api/meli/item/delete": (["anuncios"], True),
+    "/api/meli/item/win_catalog": (["anuncios", "catalogo"], True),
+    "/api/meli/item/remove_flex": (["anuncios"], True),
+    "/api/meli/item/activate_flex": (["anuncios"], True),
+    "/api/meli/item/remove_pickup": (["anuncios"], True),
+    "/api/meli/item/activate_pickup": (["anuncios"], True),
+    "/api/meli/item/clone-source": (["copiar"], False),
+    "/api/meli/items/bulk-price": (["anuncios"], True),
+    "/api/meli/items/bulk-availability": (["anuncios"], True),
+    "/api/meli/items/bulk-remove-flex": (["anuncios"], True),
+    "/api/meli/items/bulk-activate-flex": (["anuncios"], True),
+    "/api/meli/items/bulk-remove-pickup": (["anuncios"], True),
+    "/api/meli/items/bulk-activate-pickup": (["anuncios"], True),
+    "/api/meli/items/bulk-delete": (["anuncios"], True),
+    "/api/meli/prices/refresh": (["anuncios", "catalogo"], False),
+    "/api/meli/shipping-costs/refresh": (["anuncios"], False),
+    "/api/meli/sale-fees/refresh": (["anuncios"], False),
+    "/api/meli/identifiers/refresh": (["anuncios"], False),
+    "/api/price-schedules/save": (["anuncios"], True),
+    "/api/spreadsheet/template": (["anuncios"], False),
+    "/api/spreadsheet/import": (["anuncios"], True),
+    "/api/spreadsheet/apply": (["anuncios"], True),
+    "/api/clone/preview": (["copiar"], False),
+    "/api/clone/stores": (["copiar", "anunciar", "kits"], False),
+    "/api/clone/execute": (["copiar"], True),
+    "/api/clone/execute-batch": (["copiar"], True),
+    "/api/products/import": (["anunciar"], False),
+    "/api/products/category": (["anunciar"], False),
+    "/api/products/catalog-package": (["anunciar"], False),
+    "/api/products/validate": (["anunciar"], False),
+    "/api/products/picture": (["anunciar"], True),
+    "/api/products/publish": (["anunciar"], True),
+    "/api/kits/preview": (["kits"], False),
+    "/api/kits/picture": (["kits"], True),
+    "/api/kits/create": (["kits"], True),
+    "/api/internal-codes/generate": (["codigos"], True),
+    "/api/internal-codes/check": (["codigos"], False),
+    "/api/returns/sync": (["devolucoes"], False),
+    "/api/customers/sync": (["clientes"], True),
+    "/api/scan/run": (["scan"], False),
+    "/api/scan/update": (["scan"], True),
+    "/api/scan/delete": (["scan"], True),
+    "/api/competitors/scan": (["scan"], False),
+    "/api/competitors/delete": (["scan"], True),
+}
+STATISTICS_KIND_ACCESS = {
+    "analytics": ["analitico"],
+    "sales": ["report:sales"],
+    "brand_sales": ["report:brand", "report:replenishment"],
+    "purchase_intelligence": ["compras"],
+    "purchase_opportunities": ["compras"],
+}
+EXPORT_TYPE_ACCESS = {
+    "statistics": ["report:statistics"],
+    "sales": ["report:sales"],
+    "brand_sales": ["report:brand", "report:replenishment"],
+    "purchases": ["compras"],
+    "catalog": ["catalogo"],
+    "ads": ["anuncios"],
+    "equalization": ["report:equalization"],
+    "dashboard_stock": ["dashboard"],
+    "dashboard_catalog": ["dashboard"],
+    "customers": ["clientes"],
+    "sales_goals": ["metas"],
+    "price_changes": ["report:price-changes"],
+}
+
+
+def access_requirement_met(access, requirement):
+    if requirement.startswith("report:"):
+        return "relatorios" in access["pages"] and requirement[7:] in access["reports"]
+    return requirement in access["pages"]
+
+
+def access_decision(user, method, path, request=None):
+    """Return "" when allowed, otherwise the message to send with HTTP 403."""
+    access = user_access(user)
+    if access is None:
+        return ""
+    method = str(method or "GET").upper()
+    if path in ACCESS_COMMON_GET and method == "GET" or path.startswith(ACCESS_COMMON_PREFIXES):
+        return ""
+    if method == "POST" and path in ACCESS_COMMON_POST:
+        return ""
+    if method == "POST" and path == "/api/statistics/query":
+        kind = str((request or {}).get("kind") or "")
+        rule = (STATISTICS_KIND_ACCESS.get(kind) or ["report:statistics"], False)
+    elif method == "POST" and path == "/api/reports/export":
+        rule = (EXPORT_TYPE_ACCESS.get(str((request or {}).get("report_type") or "").lower()) or [], False)
+    elif method == "GET" and path.startswith("/api/reports/official-stores/"):
+        rule = (["report:official-stores"], False)
+    else:
+        rule = (ACCESS_POST_RULES if method == "POST" else ACCESS_GET_RULES).get(path)
+    if not rule or not rule[0]:
+        return "Seu perfil de acesso não permite esta função."
+    requirements, write = rule
+    if not any(access_requirement_met(access, requirement) for requirement in requirements):
+        return "Seu perfil de acesso não inclui esta parte da aplicação."
+    if write and not access["can_edit"]:
+        return "Seu perfil de acesso permite somente consultar; alterações não estão liberadas."
+    return ""
+
+
+def restrict_payload_for_access(clean, actor):
+    """Custom profiles without Dashboard/Analítico do not receive revenue figures."""
+    access = user_access(actor)
+    if access is None or {"dashboard", "analitico"} & set(access["pages"]):
+        return clean
+    operations = clean.get("operations") or {}
+    for key in list(operations):
+        if key.startswith(("total_", "previous_")) or key in {"revenue", "daily_revenue", "daily_revenue_series", "top_skus_today"}:
+            operations[key] = [] if isinstance(operations[key], list) else ({} if isinstance(operations[key], dict) else None)
+    for key in ("recent_sales", "daily_sku_sales", "monthly_revenue"):
+        if key in clean:
+            clean[key] = [] if isinstance(clean[key], list) else {}
+    return clean
+
+
 def public_notifications(notifications):
     clean = json.loads(json.dumps(notifications or blank_notifications()))
     if clean.get("telegram", {}).get("bot_token"):
@@ -1779,7 +2065,7 @@ def public_payload(payload, actor=None, include_catalog=True):
     clean.pop("operations_snapshot", None)
     clean.pop("catalog_counts_snapshot", None)
     clean.pop("official_store_batches", None)
-    return clean
+    return restrict_payload_for_access(clean, actor)
 
 
 def normalize_catalog_alert_price(message):
@@ -9050,21 +9336,256 @@ def remove_internal_catalog_alerts(payload):
 
 def append_item_log(payload, item, user, action, changes=None, sale_id=None):
     logs = payload.setdefault("item_logs", [])
-    logs.insert(
-        0,
-        {
-            "id": f"log-{uuid.uuid4().hex[:10]}",
-            "item_id": item.get("id"),
-            "account": item.get("account"),
-            "title": item.get("title"),
-            "user": (user or {}).get("name") or (user or {}).get("email") or "Sistema",
-            "action": action,
-            "changes": changes or {},
-            "sale_id": sale_id or "",
-            "created_at": now_label(),
-        },
-    )
+    entry = {
+        "id": f"log-{uuid.uuid4().hex[:10]}",
+        "item_id": item.get("id"),
+        "account": item.get("account"),
+        "title": item.get("title"),
+        "sku": item.get("sku") or "",
+        "user": (user or {}).get("name") or (user or {}).get("email") or "Sistema",
+        "action": action,
+        "changes": changes or {},
+        "sale_id": sale_id or "",
+        "created_at": now_label(),
+    }
+    logs.insert(0, entry)
     payload["item_logs"] = logs[:max(1000, int(os.getenv("COMPETIDOR_ITEM_LOG_LIMIT", "20000")))]
+    if isinstance((changes or {}).get("price"), dict):
+        try:
+            record_price_change(entry, item)
+        except Exception as exc:  # the history must never break the price change itself
+            print(f"[preços] histórico não gravado para {item.get('id')}: {exc}", flush=True)
+
+
+# --- Histórico de alterações de preço ---------------------------------------
+# Append-only JSON Lines ledger: unlike item_logs (capped), it keeps every price
+# change so the consolidated report covers any period.
+PRICE_CHANGES_FILE = "price_changes.jsonl"
+PRICE_CHANGES_LOCK = threading.Lock()
+LISTING_TYPE_LABELS = {"gold_special": "Clássico", "gold_pro": "Premium", "gold_premium": "Premium",
+                       "free": "Grátis", "gold": "Ouro", "silver": "Prata", "bronze": "Bronze"}
+
+
+def price_number(value):
+    try:
+        number = float(str(value).replace("R$", "").strip()) if not isinstance(value, (int, float)) else float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, 2) if math.isfinite(number) else None
+
+
+def record_price_change(entry, item):
+    change = (entry.get("changes") or {}).get("price") or {}
+    before, after = price_number(change.get("from")), price_number(change.get("to"))
+    if after is None:
+        return
+    row = {
+        "id": entry["id"],
+        "created_at": datetime.now(APP_TZ).isoformat(timespec="seconds"),
+        "item_id": entry.get("item_id") or "",
+        "account": entry.get("account") or "",
+        "title": entry.get("title") or "",
+        "sku": str(item.get("sku") or "").strip(),
+        "brand": item.get("brand") or "",
+        "listing_type_id": item.get("listing_type_id") or "",
+        "catalog_listing": bool(is_catalog_listing(item)) if item else False,
+        "user": entry.get("user") or "",
+        "action": entry.get("action") or "",
+        "from": before,
+        "to": after,
+    }
+    line = json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with PRICE_CHANGES_LOCK:
+        DATA.mkdir(parents=True, exist_ok=True)
+        path = DATA / PRICE_CHANGES_FILE
+        with open(path, "ab+") as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell():
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    # A previous write was cut (crash/disk full): never glue onto it.
+                    line = "\n" + line
+            handle.seek(0, os.SEEK_END)
+            handle.write(line.encode("utf-8"))
+
+
+def read_price_change_ledger():
+    path = DATA / PRICE_CHANGES_FILE
+    if not path.exists():
+        return []
+    rows = []
+    with PRICE_CHANGES_LOCK:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue  # a line cut by a crash must not hide the rest
+        if isinstance(row, dict) and row.get("id"):
+            rows.append(row)
+    return rows
+
+
+def price_change_origin(action, user):
+    text = normalized_attribute_label(f"{action} {user}")
+    for needle, label in (
+        ("massa", "Alteração em massa"), ("planilha", "Planilha"), ("agendad", "Agendamento"),
+        ("restaurad", "Agendamento"), ("metas", "Metas de venda"), ("ganhar catalogo", "Ganhar catálogo"),
+        ("propagad", "Propagação pelo SKU"), ("manual", "Edição manual"),
+    ):
+        if needle in text:
+            return label
+    return action or "Outros"
+
+
+def price_change_rows(payload):
+    """Ledger rows plus older item_logs written before the ledger existed."""
+    catalog_by_id = {str(item.get("id")): item for item in payload.get("catalog") or [] if item.get("id")}
+    rows = {row["id"]: row for row in read_price_change_ledger()}
+    for log in payload.get("item_logs") or []:
+        change = (log.get("changes") or {}).get("price")
+        if not isinstance(change, dict) or not log.get("id") or log["id"] in rows:
+            continue
+        rows[log["id"]] = {
+            "id": log["id"], "created_at": str(log.get("created_at") or ""), "item_id": log.get("item_id") or "",
+            "account": log.get("account") or "", "title": log.get("title") or "", "sku": log.get("sku") or "",
+            "user": log.get("user") or "", "action": log.get("action") or "",
+            "from": price_number(change.get("from")), "to": price_number(change.get("to")),
+        }
+    result = []
+    for row in rows.values():
+        if row.get("to") is None:
+            continue
+        item = catalog_by_id.get(str(row.get("item_id") or "")) or {}
+        listing_type = row.get("listing_type_id") or item.get("listing_type_id") or ""
+        catalog_listing = row["catalog_listing"] if "catalog_listing" in row else (bool(is_catalog_listing(item)) if item else False)
+        when = parse_meli_datetime(row.get("created_at")) if "T" in str(row.get("created_at") or "") else None
+        if when is None:
+            try:
+                when = datetime.strptime(str(row.get("created_at") or "")[:16], "%Y-%m-%d %H:%M").replace(tzinfo=APP_TZ)
+            except ValueError:
+                continue
+        when = when.astimezone(APP_TZ)
+        before, after = row.get("from"), row.get("to")
+        difference = round(after - before, 2) if before is not None else None
+        result.append({
+            "id": row["id"],
+            "date": when.isoformat(timespec="seconds"),
+            "day": when.date().isoformat(),
+            "account": row.get("account") or item.get("account") or "",
+            "item_id": row.get("item_id") or "",
+            "sku": str(row.get("sku") or item.get("sku") or "").strip() or "-",
+            "title": row.get("title") or item.get("title") or "",
+            "brand": row.get("brand") or item.get("brand") or "",
+            "listing_type_id": listing_type,
+            "listing_type": LISTING_TYPE_LABELS.get(listing_type, listing_type or "Não informado"),
+            "modality": "Catálogo" if catalog_listing else "Tradicional",
+            "user": row.get("user") or "",
+            "action": row.get("action") or "",
+            "origin": price_change_origin(row.get("action"), row.get("user")),
+            "from_price": before,
+            "to_price": after,
+            "difference": difference,
+            "change_percent": round(difference / before * 100, 2) if before else None,
+            "direction": "Sem preço anterior" if difference is None else ("Aumento" if difference > 0 else "Redução" if difference < 0 else "Sem mudança"),
+        })
+    result.sort(key=lambda row: row["date"], reverse=True)
+    return result
+
+
+PRICE_CHANGE_GROUPS = {
+    "day": ("day", "Data"),
+    "sku": ("sku", "SKU"),
+    "listing_type": ("listing_type", "Tipo de anúncio"),
+    "modality": ("modality", "Catálogo / tradicional"),
+    "origin": ("origin", "Origem"),
+    "user": ("user", "Usuário"),
+    "account": ("account", "Conta"),
+}
+
+
+def filter_price_changes(rows, filters):
+    filters = filters or {}
+    date_from = str(filters.get("date_from") or "")[:10]
+    date_to = str(filters.get("date_to") or "")[:10]
+    search = normalized_attribute_label(filters.get("search") or "")
+    selected = {key: str(filters.get(key) or "") for key in ("account", "listing_type_id", "modality", "origin", "user", "direction")}
+    output = []
+    for row in rows:
+        if date_from and row["day"] < date_from or date_to and row["day"] > date_to:
+            continue
+        if any(value and value != "all" and str(row.get(key) or "") != value for key, value in selected.items()):
+            continue
+        if search and search not in normalized_attribute_label(f"{row['sku']} {row['item_id']} {row['title']} {row['brand']}"):
+            continue
+        output.append(row)
+    return output
+
+
+def group_price_changes(rows, group_key):
+    field, _label = PRICE_CHANGE_GROUPS.get(group_key) or PRICE_CHANGE_GROUPS["day"]
+    groups = {}
+    for row in rows:
+        key = str(row.get(field) or "-")
+        group = groups.setdefault(key, {"key": key, "changes": 0, "items": set(), "skus": set(), "increases": 0,
+                                        "decreases": 0, "percents": [], "first": row["date"], "last": row["date"],
+                                        "title": row.get("title") or ""})
+        group["changes"] += 1
+        group["items"].add(row["item_id"])
+        group["skus"].add(row["sku"])
+        group["increases"] += row["direction"] == "Aumento"
+        group["decreases"] += row["direction"] == "Redução"
+        if row["change_percent"] is not None:
+            group["percents"].append(row["change_percent"])
+        group["first"] = min(group["first"], row["date"])
+        group["last"] = max(group["last"], row["date"])
+    output = []
+    for group in groups.values():
+        percents = group.pop("percents")
+        output.append({
+            **group,
+            "items": len(group["items"]),
+            "skus": len(group["skus"]),
+            "average_change_percent": round(sum(percents) / len(percents), 2) if percents else None,
+        })
+    if field == "day":
+        output.sort(key=lambda row: row["key"], reverse=True)
+    else:
+        output.sort(key=lambda row: (-row["changes"], row["key"]))
+    return output
+
+
+def query_price_changes(payload, filters):
+    all_rows = price_change_rows(payload)
+    rows = filter_price_changes(all_rows, filters)
+    group_key = str((filters or {}).get("group") or "day")
+    percents = [row["change_percent"] for row in rows if row["change_percent"] is not None]
+    maximum = max(100, int(os.getenv("COMPETIDOR_PRICE_CHANGES_SCREEN_ROWS", "2000")))
+    return {
+        "ok": True,
+        "summary": {
+            "changes": len(rows),
+            "items": len({row["item_id"] for row in rows}),
+            "skus": len({row["sku"] for row in rows}),
+            "increases": sum(row["direction"] == "Aumento" for row in rows),
+            "decreases": sum(row["direction"] == "Redução" for row in rows),
+            "average_change_percent": round(sum(percents) / len(percents), 2) if percents else None,
+            "first": min((row["date"] for row in rows), default=""),
+            "last": max((row["date"] for row in rows), default=""),
+        },
+        "group": group_key if group_key in PRICE_CHANGE_GROUPS else "day",
+        "groups": group_price_changes(rows, group_key),
+        "rows": rows[:maximum],
+        "truncated": len(rows) > maximum,
+        "options": {
+            key: sorted({str(row.get(key) or "") for row in all_rows if row.get(key)})
+            for key in ("account", "origin", "user", "modality")
+        } | {"listing_types": sorted({(row["listing_type_id"], row["listing_type"]) for row in all_rows if row["listing_type_id"]})},
+        "history_since": min((row["date"] for row in all_rows), default=""),
+    }
 
 
 def reputation_metric_details(metrics, previous=None):
@@ -22768,7 +23289,7 @@ def start_report_job(request):
     output_format = str((request or {}).get("format") or "xlsx").lower()
     if report_type not in {
         "statistics", "sales", "brand_sales", "purchases", "catalog", "ads", "equalization",
-        "dashboard_stock", "dashboard_catalog", "customers", "sales_goals",
+        "dashboard_stock", "dashboard_catalog", "customers", "sales_goals", "price_changes",
     }:
         raise RuntimeError("Selecione um relatório disponível para exportar.")
     if output_format not in {"xlsx", "pdf"}:
@@ -22806,7 +23327,7 @@ def start_report_job(request):
             title, columns, rows, metadata = report_dataset(
                 read_payload(include_catalog=report_type in {
                     "statistics", "sales", "brand_sales", "purchases", "catalog", "ads", "equalization",
-                    "dashboard_stock", "dashboard_catalog", "sales_goals",
+                    "dashboard_stock", "dashboard_catalog", "sales_goals", "price_changes",
                 }),
                 report_type,
                 filters,
@@ -23075,6 +23596,35 @@ def media_consistency_report_rows(payload, filters, report_mode):
 
 
 def report_dataset(payload, report_type, filters, statistics_result=None):
+    if report_type == "price_changes":
+        rows = filter_price_changes(price_change_rows(payload), filters)
+        group_key = str((filters or {}).get("group") or "detail")
+        metadata = {
+            "Período": f"{(filters or {}).get('date_from') or 'início do histórico'} a {(filters or {}).get('date_to') or 'hoje'}",
+            "Alterações": str(len(rows)),
+            "Gerado em": now_label(),
+        }
+        if group_key in PRICE_CHANGE_GROUPS:
+            label = PRICE_CHANGE_GROUPS[group_key][1]
+            columns = [("key", label, "text")]
+            if group_key == "sku":
+                columns.append(("title", "Produto", "text"))
+            columns += [("changes", "Alterações", "integer"), ("items", "Anúncios", "integer"), ("skus", "SKUs", "integer"),
+                        ("increases", "Aumentos", "integer"), ("decreases", "Reduções", "integer"),
+                        ("average_change_percent", "Variação média (%)", "percent"),
+                        ("first", "Primeira alteração", "datetime"), ("last", "Última alteração", "datetime")]
+            return f"Alterações de preço por {label.lower()}", columns, group_price_changes(rows, group_key), metadata
+        columns = [
+            ("date", "Data e hora", "datetime"), ("account", "Conta", "text"), ("item_id", "Anúncio", "text"),
+            ("sku", "SKU", "text"), ("title", "Produto", "text"), ("brand", "Marca", "text"),
+            ("listing_type", "Tipo de anúncio", "text"), ("modality", "Catálogo / tradicional", "text"),
+            ("from_price", "Preço anterior", "currency"), ("to_price", "Preço novo", "currency"),
+            ("difference", "Diferença", "currency"), ("change_percent", "Variação (%)", "percent"),
+            ("direction", "Sentido", "text"), ("origin", "Origem", "text"), ("action", "Ação registrada", "text"),
+            ("user", "Usuário", "text"),
+        ]
+        return "Alterações de preço", columns, rows, metadata
+
     if report_type == "sales_goals":
         result = query_sales_goals(payload, filters)
         columns = [("sku", "SKU", "text"), ("product", "Produto", "text"), ("target", "Meta mensal (un.)", "integer"), ("sold", "Vendidas", "integer"), ("remaining", "Faltam", "integer"), ("progress", "Progresso", "percent")]
@@ -25125,6 +25675,7 @@ def dashboard_api_response(payload, actor):
         file_signature(DATA / SYNC_PROGRESS_FILE),
         file_signature(DATA / SKU_COSTS_FILE),
         file_signature(DATA / SKU_LAST_SALES_FILE),
+        file_signature(DATA / ACCESS_PROFILES_FILE),
     )
     actor_key = str((actor or {}).get("id") or "anonymous")
     cache_key = f"dashboard-api:{actor_key}"
@@ -25374,7 +25925,15 @@ class App(BaseHTTPRequestHandler):
             write_json("sessions.json", sessions[-50:])
         payload = payload or read_payload()
         users = ensure_users(payload)
-        return next((public_user(user) for user in users if user.get("id") == session.get("user_id")), None)
+        return next((user_with_access(public_user(user)) for user in users if user.get("id") == session.get("user_id")), None)
+
+    def enforce_access(self, payload, method, path, request=None):
+        """Custom access profiles: block routes outside the user's pages (HTTP 403)."""
+        message = access_decision(self.current_user(payload), method, path, request)
+        if message:
+            self.send_json({"error": message, "access_denied": True}, status=403)
+            return False
+        return True
 
     def create_session(self, user):
         token = secrets.token_urlsafe(32)
@@ -25581,6 +26140,16 @@ class App(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/") and parsed.path not in {"/api/oauth/callback"}:
             if not self.require_auth(payload):
                 return
+            if not self.enforce_access(payload, "GET", parsed.path):
+                return
+
+        if parsed.path == "/api/access-profiles":
+            actor = self.current_user(payload)
+            if not can_manage_users(actor):
+                self.send_json({"error": "Somente master e administradores gerenciam perfis de acesso."}, status=403)
+                return
+            self.send_json({"profiles": read_access_profiles(), **access_catalog()}, headers={"Cache-Control": "no-store"})
+            return
 
         if parsed.path == "/api/meta":
             tenant = payload.get("tenant") or default_tenant()
@@ -25876,6 +26445,8 @@ class App(BaseHTTPRequestHandler):
             "/api/auth/logout",
             "/api/users",
             "/api/users/update",
+            "/api/access-profiles/save",
+            "/api/access-profiles/delete",
             "/api/meli/config",
             "/api/notifications/config",
             "/api/notifications/test",
@@ -25987,7 +26558,7 @@ class App(BaseHTTPRequestHandler):
                 return
             token = self.create_session(user)
             self.send_json(
-                {"ok": True, "user": public_user(user)},
+                {"ok": True, "user": user_with_access(public_user(user))},
                 headers={"Set-Cookie": f"competidor_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_SECONDS}"},
             )
             return
@@ -26003,6 +26574,24 @@ class App(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/") and not parsed.path.startswith("/api/auth/"):
             if not self.require_auth(payload):
                 return
+            if not self.enforce_access(payload, "POST", parsed.path, request):
+                return
+
+        if parsed.path in {"/api/access-profiles/save", "/api/access-profiles/delete"}:
+            actor = self.current_user(payload)
+            if not can_manage_users(actor):
+                self.send_json({"error": "Somente master e administradores gerenciam perfis de acesso."}, status=403)
+                return
+            try:
+                if parsed.path.endswith("/save"):
+                    profile, profiles = save_access_profile(request, actor)
+                    self.send_json({"ok": True, "profile": profile, "profiles": profiles})
+                else:
+                    profiles = delete_access_profile(str(request.get("id") or ""), ensure_users(payload))
+                    self.send_json({"ok": True, "profiles": profiles})
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            return
 
         if parsed.path == "/api/sales-goals/pricing/presets":
             actor = self.current_user(payload)
@@ -26110,6 +26699,10 @@ class App(BaseHTTPRequestHandler):
             email = (request.get("email") or "").strip().lower()
             role = (request.get("role") or "operator").strip()
             password = request.get("password") or ""
+            profile_id = str(request.get("profile_id") or "").strip()
+            if role == "custom" and not any(item["id"] == profile_id for item in read_access_profiles()):
+                self.send_json({"error": "Escolha o perfil de acesso do usuário personalizado."}, status=400)
+                return
             if not name or not email or not password:
                 self.send_json({"error": "Informe nome, e-mail e senha para criar o usuário."}, status=400)
                 return
@@ -26129,7 +26722,8 @@ class App(BaseHTTPRequestHandler):
                 "tenant_id": (payload.get("tenant") or default_tenant())["id"],
                 "name": name,
                 "email": email,
-                "role": role if role in {"master", "admin", "manager", "operator", "viewer"} else "operator",
+                "role": role if role in USER_ROLES else "operator",
+                "profile_id": profile_id if role == "custom" else "",
                 "status": "ativo",
                 "password_salt": salt,
                 "password_hash": password_hash,
@@ -26160,6 +26754,10 @@ class App(BaseHTTPRequestHandler):
             role = (request.get("role") or user.get("role") or "operator").strip()
             status = (request.get("status") or user.get("status") or "ativo").strip()
             password = request.get("password") or ""
+            profile_id = str(request.get("profile_id") if "profile_id" in request else user.get("profile_id") or "").strip()
+            if role == "custom" and not any(item["id"] == profile_id for item in read_access_profiles()):
+                self.send_json({"error": "Escolha o perfil de acesso do usuário personalizado."}, status=400)
+                return
             if not name or not email:
                 self.send_json({"error": "Informe nome e e-mail para editar o usuário."}, status=400)
                 return
@@ -26178,7 +26776,8 @@ class App(BaseHTTPRequestHandler):
                 return
             user["name"] = name
             user["email"] = email
-            user["role"] = role if role in {"master", "admin", "manager", "operator", "viewer"} else "operator"
+            user["role"] = role if role in USER_ROLES else "operator"
+            user["profile_id"] = profile_id if user["role"] == "custom" else ""
             user["status"] = status if status in {"ativo", "inativo", "active", "inactive"} else "ativo"
             if password:
                 salt, password_hash = hash_password(password)
@@ -26502,6 +27101,13 @@ class App(BaseHTTPRequestHandler):
             try:
                 job = start_statistics_job({**request, "kind": "purchase_opportunities"})
                 self.send_json({"ok": True, **job}, status=202)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            return
+
+        if parsed.path == "/api/price-changes/query":
+            try:
+                self.send_json(query_price_changes(payload, request), headers={"Cache-Control": "no-store"})
             except Exception as exc:
                 self.send_json({"error": str(exc)}, status=400)
             return
