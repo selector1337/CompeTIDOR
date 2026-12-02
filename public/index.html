@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..800&display=swap" />
   <link rel="stylesheet" href="/styles.css?v=20261109-margins" />
-  <link rel="stylesheet" href="/liquid-glass.css?v=20261125-glass21" />
+  <link rel="stylesheet" href="/liquid-glass.css?v=20261202-glass29" />
   </head>
   <body class="auth-loading">
     <div class="lg-aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -731,10 +731,38 @@
               <option value="replenishment">Reposição geral de estoque</option>
               <option value="equalization">Cobertura e consistência por SKU</option>
               <option value="official-stores">Anúncios por loja oficial</option>
+              <option value="price-changes">Alterações de preço</option>
             </select>
           </label>
         </div>
         <div id="reports-statistics-host" data-report-section="statistics" hidden></div>
+        <div class="panel price-changes-panel" data-report-section="price-changes" hidden>
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Histórico consolidado</p>
+              <h2>Alterações de preço</h2>
+              <small id="price-changes-since">Todas as mudanças de preço feitas pela aplicação: em massa, manuais, planilha, agendamentos, metas e ganhar catálogo.</small>
+            </div>
+            <div class="report-actions" aria-label="Exportar alterações de preço">
+              <button class="mini-button" type="button" data-export-report="price_changes" data-export-format="xlsx" data-export-group="current">Excel consolidado</button>
+              <button class="mini-button" type="button" data-export-report="price_changes" data-export-format="xlsx" data-export-group="detail">Excel detalhado</button>
+              <button class="mini-button" type="button" data-export-report="price_changes" data-export-format="pdf" data-export-group="current">PDF</button>
+            </div>
+          </div>
+          <form id="price-changes-form" class="filter-bar price-changes-filters">
+            <label>De <input name="date_from" type="date" /></label>
+            <label>Até <input name="date_to" type="date" /></label>
+            <label>SKU, anúncio ou produto <input name="search" type="search" placeholder="Ex.: SKU123, MLB..., microfone" /></label>
+            <label>Conta <select name="account"><option value="all">Todas</option></select></label>
+            <label>Tipo de anúncio <select name="listing_type_id"><option value="all">Todos</option></select></label>
+            <label>Catálogo / tradicional <select name="modality"><option value="all">Todos</option></select></label>
+            <label>Origem <select name="origin"><option value="all">Todas</option></select></label>
+            <label>Usuário <select name="user"><option value="all">Todos</option></select></label>
+            <label>Sentido <select name="direction"><option value="all">Todos</option><option value="Aumento">Aumentos</option><option value="Redução">Reduções</option></select></label>
+            <button class="primary" type="submit">Consultar</button>
+          </form>
+          <div id="price-changes-content"></div>
+        </div>
         <div class="panel" id="official-stores-report" data-report-section="official-stores" hidden>
           <div class="panel-heading"><div><p class="eyebrow">Cobertura por conta, loja e SKU</p><h2>Anúncios por loja oficial</h2></div><button type="button" class="primary" id="stores-load">Consultar / atualizar relatório</button></div>
           <p>Selecione os produtos e destinos para criar somente os anúncios que faltam. Clássico e Premium usam os mesmos preços em todas as contas. A cobertura exibida usa a base sincronizada; antes de publicar, os anúncios serão conferidos novamente no Mercado Livre.</p>
@@ -1161,8 +1189,10 @@
                   <option value="manager">Gestor</option>
                   <option value="operator">Operador</option>
                   <option value="viewer">Leitura</option>
+                  <option value="custom">Personalizado (perfil de acesso)</option>
                 </select>
               </label>
+              <label data-profile-field hidden>Perfil de acesso <select name="profile_id" data-profile-select></select></label>
               <label>Senha <input name="password" type="password" minlength="6" autocomplete="new-password" placeholder="Mínimo 6 caracteres" required /></label>
               <button class="primary" type="submit">Criar usuário</button>
             </form>
@@ -1171,6 +1201,29 @@
               <div class="notice" data-non-master-only>Estrutura SaaS ativa: usuários ficam vinculados ao workspace atual com permissões por função.</div>
               <div id="users-list" class="users-list"></div>
             </div>
+          </div>
+        </div>
+        <div class="panel access-profiles-panel" data-users-admin-only>
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Permissões personalizadas</p>
+              <h2>Perfis de acesso</h2>
+              <small>Crie um perfil (ex.: Compras), escolha as páginas e relatórios liberados e atribua-o aos usuários com o papel “Personalizado”. O bloqueio vale no servidor, não só no menu.</small>
+            </div>
+            <button class="mini-button" type="button" id="access-profile-new">Novo perfil</button>
+          </div>
+          <div class="access-profiles-layout">
+            <div id="access-profiles-list" class="access-profiles-list"></div>
+            <form id="access-profile-form" class="access-profile-form" hidden>
+              <input type="hidden" name="id" />
+              <h3 id="access-profile-form-title">Novo perfil de acesso</h3>
+              <label>Nome do perfil <input name="name" maxlength="60" placeholder="Ex.: Departamento de compras" required /></label>
+              <label>Descrição (opcional) <input name="description" maxlength="200" placeholder="Para que serve este acesso" /></label>
+              <fieldset><legend>Páginas liberadas</legend><div id="access-profile-pages" class="access-check-grid"></div></fieldset>
+              <fieldset><legend>Relatórios liberados <small>(marcar um relatório libera a página Relatórios)</small></legend><div id="access-profile-reports" class="access-check-grid"></div></fieldset>
+              <label class="access-edit-toggle"><input type="checkbox" name="can_edit" /> <span><strong>Pode fazer alterações</strong><small>Desmarcado: o usuário só consulta (não altera preços, anúncios, metas, custos etc.).</small></span></label>
+              <div class="report-actions"><button class="primary" type="submit">Salvar perfil</button><button class="mini-button" type="button" id="access-profile-cancel">Cancelar</button></div>
+            </form>
           </div>
         </div>
       </section>
@@ -1588,7 +1641,7 @@
 
     <div id="manual-action-center" class="manual-action-center" aria-live="polite"></div>
     <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
-  <script src="/app.js?v=20261125-glass21"></script>
+  <script src="/app.js?v=20261202-glass29"></script>
   <script src="/goal-pricing.js?v=20261113-glass8"></script>
   <script src="/sales-goals.js?v=20261113-glass8"></script>
   <script src="/official-stores.js?v=20260923-clear-pending"></script>

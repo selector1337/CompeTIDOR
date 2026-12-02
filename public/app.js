@@ -122,6 +122,15 @@ const state = {
   costsPage: 1,
   costsPageSize: 50,
   reportsSection: "",
+  priceChanges: null,
+  priceChangesLoading: false,
+  priceChangesError: "",
+  priceChangesGroup: "day",
+  priceChangesPage: 1,
+  priceChangesDefaulted: false,
+  accessProfiles: null,
+  accessCatalog: null,
+  accessProfilesLoading: false,
   equalizationType: "",
   equalizationReady: false,
   equalizationAccount: "all",
@@ -779,7 +788,57 @@ function canManageUsers() {
   return ["master", "admin"].includes(state.currentUser?.role);
 }
 
+function userAccess() {
+  return state.currentUser?.role === "custom" ? (state.currentUser.access || { pages: [], reports: [], can_edit: false }) : null;
+}
+
+function routeAllowed(route) {
+  const access = userAccess();
+  if (!access) return true;
+  return (access.pages || []).includes(route);
+}
+
+function reportAllowed(section) {
+  const access = userAccess();
+  if (!access) return true;
+  return (access.pages || []).includes("relatorios") && (access.reports || []).includes(section);
+}
+
+function firstAllowedRoute() {
+  const access = userAccess();
+  if (!access) return "dashboard";
+  return Object.keys(pageTitles).find((route) => (access.pages || []).includes(route)) || "";
+}
+
+function applyAccessToMenu() {
+  const access = userAccess();
+  document.querySelectorAll("nav a[data-route]").forEach((link) => {
+    if (access) link.hidden = !routeAllowed(link.dataset.route);
+    else if (link.dataset.accessHidden) link.hidden = false;
+    link.dataset.accessHidden = access && link.hidden ? "1" : "";
+  });
+  // Hide a menu group when none of its pages is available.
+  document.querySelectorAll("nav .nav-group").forEach((group) => {
+    let node = group.nextElementSibling;
+    let visible = false;
+    while (node && !node.classList.contains("nav-group")) {
+      if (node.matches("a[data-route]") && !node.hidden) visible = true;
+      node = node.nextElementSibling;
+    }
+    group.hidden = Boolean(access) && !visible;
+  });
+  document.querySelectorAll("#reports-section-select option[value]").forEach((option) => {
+    if (!option.value) return;
+    option.hidden = !reportAllowed(option.value);
+    option.disabled = option.hidden;
+  });
+  if (state.reportsSection && !reportAllowed(state.reportsSection)) state.reportsSection = "";
+  document.body.classList.toggle("access-read-only", Boolean(access) && !access.can_edit);
+  document.body.classList.toggle("access-limited", Boolean(access));
+}
+
 function renderPermissionUi() {
+  applyAccessToMenu();
   document.querySelectorAll("[data-master-only]").forEach((node) => {
     node.hidden = !canManageOAuth();
   });
@@ -813,8 +872,15 @@ function setRoute() {
   const legacyStatistics = route === "estatisticas";
   const requestedRoute = route === "clientes" && !canManageUsers()
     ? "dashboard" : legacyStatistics ? "relatorios" : (pageTitles[route] ? route : "dashboard");
-  if (legacyStatistics) state.reportsSection = "statistics";
-  state.route = requestedRoute;
+  if (legacyStatistics) state.reportsSection = reportAllowed("statistics") ? "statistics" : "";
+  state.route = routeAllowed(requestedRoute) ? requestedRoute : (firstAllowedRoute() || "sem-acesso");
+  if (state.route === "sem-acesso") {
+    document.querySelectorAll(".page").forEach((page) => page.classList.remove("active"));
+    document.querySelector("#page-eyebrow").textContent = "Acesso";
+    document.querySelector("#page-title").textContent = "Nenhuma página liberada";
+    showToast("Seu perfil de acesso não tem páginas liberadas. Fale com o administrador.", "error");
+    return;
+  }
   document.querySelectorAll(".page").forEach((page) => page.classList.remove("active"));
   document.querySelector(`#page-${state.route}`).classList.add("active");
   document.querySelectorAll("nav a").forEach((link) => link.classList.toggle("active", link.dataset.route === state.route));
@@ -839,6 +905,7 @@ function routeParams() {
 
 function render() {
   setRoute();
+  if (state.route === "sem-acesso") return;
   renderSummary();
   renderRoute();
   renderPermissionUi();
@@ -1036,7 +1103,163 @@ function renderReportsHub() {
     if (!state.catalogLoaded && state.equalizationReady) loadCatalogInBackground();
     renderEqualizationReports();
   }
+  if (state.reportsSection === "price-changes") {
+    if (!state.priceChanges && !state.priceChangesLoading) loadPriceChanges();
+    else renderPriceChanges();
+  }
 }
+
+const PRICE_CHANGE_GROUP_LABELS = {
+  day: "Por data", sku: "Por SKU", listing_type: "Por tipo de anúncio", modality: "Catálogo / tradicional",
+  origin: "Por origem", user: "Por usuário", account: "Por conta",
+};
+
+function priceChangeFilters() {
+  const form = document.querySelector("#price-changes-form");
+  if (!form) return {};
+  const filters = Object.fromEntries(new FormData(form).entries());
+  filters.group = state.priceChangesGroup || "day";
+  return filters;
+}
+
+async function loadPriceChanges() {
+  const form = document.querySelector("#price-changes-form");
+  if (form && !form.elements.date_from.value && !state.priceChangesDefaulted) {
+    const today = new Date();
+    form.elements.date_from.value = localDateValue(new Date(today.getFullYear(), today.getMonth(), 1));
+    form.elements.date_to.value = localDateValue(today);
+    state.priceChangesDefaulted = true;
+  }
+  state.priceChangesLoading = true;
+  state.priceChangesError = "";
+  renderPriceChanges();
+  try {
+    state.priceChanges = await api("/api/price-changes/query", { method: "POST", manualProgress: false, body: JSON.stringify(priceChangeFilters()) });
+    state.priceChangesPage = 1;
+  } catch (error) {
+    state.priceChangesError = error.message || "Não foi possível consultar as alterações de preço.";
+  } finally {
+    state.priceChangesLoading = false;
+    renderPriceChanges();
+  }
+}
+
+function fillPriceChangeOptions(result) {
+  const form = document.querySelector("#price-changes-form");
+  if (!form || !result?.options) return;
+  const fill = (name, values, allLabel) => {
+    const select = form.elements[name];
+    const current = select.value;
+    select.innerHTML = `<option value="all">${allLabel}</option>${values.map(([value, label]) => `<option value="${escapeAttr(value)}">${escapeText(label)}</option>`).join("")}`;
+    select.value = [...select.options].some((option) => option.value === current) ? current : "all";
+  };
+  const pairs = (values) => (values || []).map((value) => [value, value]);
+  fill("account", pairs(result.options.account), "Todas");
+  fill("listing_type_id", result.options.listing_types || [], "Todos");
+  fill("modality", pairs(result.options.modality), "Todos");
+  fill("origin", pairs(result.options.origin), "Todas");
+  fill("user", pairs(result.options.user), "Todos");
+}
+
+function priceChangeMoney(value) {
+  return value === null || value === undefined || value === "" ? "—" : money.format(Number(value));
+}
+
+function priceChangePercent(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const number = Number(value);
+  return `<span class="${number > 0 ? "price-up" : number < 0 ? "price-down" : ""}">${number > 0 ? "+" : ""}${number.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%</span>`;
+}
+
+function priceChangeDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? escapeText(value) : date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
+
+function renderPriceChanges() {
+  const content = document.querySelector("#price-changes-content");
+  if (!content) return;
+  if (state.priceChangesLoading) {
+    content.innerHTML = `<div class="statistics-loading"><span></span><strong>Consolidando o histórico de preços...</strong></div>`;
+    return;
+  }
+  if (state.priceChangesError) {
+    content.innerHTML = `<div class="notice danger-notice">${escapeText(state.priceChangesError)}</div>`;
+    return;
+  }
+  const result = state.priceChanges;
+  if (!result) {
+    content.innerHTML = "";
+    return;
+  }
+  fillPriceChangeOptions(result);
+  const since = document.querySelector("#price-changes-since");
+  if (since && result.history_since) since.textContent = `Todas as mudanças de preço feitas pela aplicação (histórico desde ${priceChangeDate(result.history_since)}): em massa, manuais, planilha, agendamentos, metas e ganhar catálogo.`;
+  const summary = result.summary || {};
+  const group = result.group || "day";
+  const groupLabel = (PRICE_CHANGE_GROUP_LABELS[group] || "").replace(/^Por /, "");
+  const groups = result.groups || [];
+  const pageInfo = paginate(result.rows || [], state.priceChangesPage || 1, 50);
+  state.priceChangesPage = pageInfo.current;
+  content.innerHTML = `
+    <div class="price-changes-kpis">
+      <article><span>Alterações</span><strong>${Number(summary.changes || 0).toLocaleString("pt-BR")}</strong></article>
+      <article><span>Anúncios / SKUs</span><strong>${Number(summary.items || 0).toLocaleString("pt-BR")} / ${Number(summary.skus || 0).toLocaleString("pt-BR")}</strong></article>
+      <article><span>Aumentos</span><strong class="price-up">${Number(summary.increases || 0).toLocaleString("pt-BR")}</strong></article>
+      <article><span>Reduções</span><strong class="price-down">${Number(summary.decreases || 0).toLocaleString("pt-BR")}</strong></article>
+      <article><span>Variação média</span><strong>${priceChangePercent(summary.average_change_percent)}</strong></article>
+    </div>
+    <div class="price-changes-groups" role="tablist">${Object.entries(PRICE_CHANGE_GROUP_LABELS).map(([key, label]) => `<button type="button" class="${key === group ? "active" : ""}" data-price-change-group="${key}">${label}</button>`).join("")}</div>
+    <div class="analytics-table-wrap"><table class="analytics-table price-changes-table"><thead><tr><th>${escapeText(groupLabel.charAt(0).toUpperCase() + groupLabel.slice(1))}</th>${group === "sku" ? "<th>Produto</th>" : ""}<th>Alterações</th><th>Anúncios</th><th>SKUs</th><th>Aumentos</th><th>Reduções</th><th>Variação média</th><th>Última alteração</th></tr></thead>
+      <tbody>${groups.map((row) => `<tr><td><strong>${escapeText(group === "day" ? analyticsDateLabel(row.key) : row.key)}</strong></td>${group === "sku" ? `<td>${escapeText(row.title || "")}</td>` : ""}<td>${Number(row.changes).toLocaleString("pt-BR")}</td><td>${Number(row.items).toLocaleString("pt-BR")}</td><td>${Number(row.skus).toLocaleString("pt-BR")}</td><td>${Number(row.increases).toLocaleString("pt-BR")}</td><td>${Number(row.decreases).toLocaleString("pt-BR")}</td><td>${priceChangePercent(row.average_change_percent)}</td><td>${priceChangeDate(row.last)}</td></tr>`).join("") || `<tr><td colspan="9">Nenhuma alteração de preço com estes filtros.</td></tr>`}</tbody></table></div>
+    <h3 class="price-changes-detail-title">Alterações detalhadas</h3>
+    ${result.truncated ? `<div class="notice analytics-warning">A tela mostra as ${Number((result.rows || []).length).toLocaleString("pt-BR")} alterações mais recentes; o Excel detalhado traz todas.</div>` : ""}
+    ${paginationHtml("priceChangesPage", pageInfo)}
+    <div class="analytics-table-wrap"><table class="analytics-table price-changes-table"><thead><tr><th>Data</th><th>Conta</th><th>SKU</th><th>Anúncio</th><th>Tipo</th><th>De</th><th>Para</th><th>Variação</th><th>Origem</th><th>Usuário</th></tr></thead>
+      <tbody>${pageInfo.items.map((row) => `<tr><td>${priceChangeDate(row.date)}</td><td>${escapeText(row.account)}</td><td><strong>${escapeText(row.sku)}</strong></td><td><span title="${escapeAttr(row.title)}">${escapeText(row.item_id)}</span><small>${escapeText(row.title)}</small></td><td>${escapeText(row.listing_type)}<small>${escapeText(row.modality)}</small></td><td>${priceChangeMoney(row.from_price)}</td><td><strong>${priceChangeMoney(row.to_price)}</strong></td><td>${priceChangePercent(row.change_percent)}</td><td>${escapeText(row.origin)}<small>${escapeText(row.action)}</small></td><td>${escapeText(row.user)}</td></tr>`).join("") || `<tr><td colspan="10">Nenhuma alteração de preço com estes filtros.</td></tr>`}</tbody></table></div>`;
+}
+
+document.querySelector("#price-changes-form")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadPriceChanges();
+});
+
+document.addEventListener("click", (event) => {
+  const groupButton = event.target.closest("[data-price-change-group]");
+  if (!groupButton) return;
+  state.priceChangesGroup = groupButton.dataset.priceChangeGroup;
+  loadPriceChanges();
+});
+
+// Wide report tables: every cell gets its column name so the table can turn
+// into labelled cards on phones (CSS), without changing each renderer.
+const RESPONSIVE_TABLE_SELECTOR = "table.brand-report-table, table.purchase-table, table.equalization-table, table.analytics-table, table.customer-purchase-table, table.codes-table";
+
+function labelResponsiveTables(root = document) {
+  root.querySelectorAll(RESPONSIVE_TABLE_SELECTOR).forEach((table) => {
+    const heads = [...table.querySelectorAll("thead tr:last-child th")].map((th) => th.textContent.replace(/\s+/g, " ").trim());
+    if (!heads.length) return;
+    table.classList.add("responsive-table");
+    table.querySelectorAll("tbody tr").forEach((tr) => {
+      let index = 0;
+      [...tr.children].forEach((cell) => {
+        const span = Number(cell.colSpan || 1);
+        if (span === 1 && heads[index] && cell.dataset.label !== heads[index]) cell.dataset.label = heads[index];
+        index += span;
+      });
+    });
+  });
+}
+
+let responsiveTablesFrame = 0;
+new MutationObserver(() => {
+  if (responsiveTablesFrame) return;
+  responsiveTablesFrame = window.requestAnimationFrame(() => {
+    responsiveTablesFrame = 0;
+    labelResponsiveTables();
+  });
+}).observe(document.body, { childList: true, subtree: true });
 
 function scheduleRender(key, callback, delay = 120) {
   window.clearTimeout(renderTimers[key]);
@@ -4642,33 +4865,35 @@ function renderStatistics() {
       : "";
     const messages = (data.warnings || []).map((message) => `<div class="notice warning-notice">${escapeText(message)}</div>`).join("");
     results.innerHTML = `${warning}${messages}<div class="notice">Disponibilidade: dias completos até esta consulta, considerando o anúncio ativo com estoque acompanhado há mais tempo no SKU. Datas antigas de reativação ou reposição não registradas permanecem desconhecidas. Preços são os valores atuais sincronizados.</div>${paginationHtml("statisticsPage", pageInfo)}${pageInfo.items.length ? `
-      <div class="statistics-table no-sales-statistics-table" role="table" aria-label="SKUs ativos sem venda">
+      <div class="statistics-table no-sales-statistics-table report-cards-mobile" role="table" aria-label="SKUs ativos sem venda">
         <div class="statistics-table-head" role="row">
-          <span>Posição</span><span>Produto e SKU</span><span>Contas</span><span>Anúncios ativos</span><span>Estoque</span><span>Tipos</span><span>Anúncios ML</span><span>Última venda</span><span>Preços e margens atuais</span><span>Histórico dos anúncios ativos</span><span>Disponibilidade com estoque</span>
+          <span>#</span><span>Produto, contas e anúncios</span><span>Anúncios e estoque</span><span>Última venda</span><span>Preços e margens atuais</span><span>Histórico e disponibilidade</span>
         </div>
         ${pageInfo.items.map((row, index) => `
           <article class="statistics-row" role="row">
             <strong class="statistics-rank">${pageInfo.start + index + 1}</strong>
-            <div class="statistics-product">
-              ${row.thumbnail ? `<img src="${escapeAttr(row.thumbnail)}" alt="${escapeAttr(row.product)}" loading="lazy" />` : `<span class="statistics-thumb-empty"></span>`}
-              <span><strong>${escapeText(row.product || "Produto sem título")}</strong><small>SKU ${escapeText(row.sku)}</small></span>
+            <div class="no-sales-product">
+              <div class="statistics-product">
+                ${row.thumbnail ? `<img src="${escapeAttr(row.thumbnail)}" alt="${escapeAttr(row.product)}" loading="lazy" />` : `<span class="statistics-thumb-empty"></span>`}
+                <span><strong title="${escapeAttr(row.product || "")}">${escapeText(row.product || "Produto sem título")}</strong><small>SKU ${escapeText(row.sku)}</small></span>
+              </div>
+              <span class="statistics-accounts">${(row.accounts || []).map((account) => `<em>${escapeText(account)}</em>`).join("")}</span>
+              <span class="statistics-item-ids">${(row.item_ids || []).map((id) => `<em>${escapeText(id)}</em>`).join("")}</span>
             </div>
-            <span class="statistics-accounts">${(row.accounts || []).map((account) => `<em>${escapeText(account)}</em>`).join("")}</span>
-            <strong>${Number(row.active_listings || 0).toLocaleString("pt-BR")}</strong>
-            <strong>${Number(row.current_stock || 0).toLocaleString("pt-BR")}</strong>
-            <span>${escapeText((row.listing_types || []).join(" e ") || "-")}</span>
-            <span class="statistics-item-ids">${(row.item_ids || []).map((id) => `<em>${escapeText(id)}</em>`).join("")}</span>
-            <span>${row.last_sale_at ? formatDateBR(row.last_sale_at) : "Sem venda sincronizada"}</span>
-            <div>${skuCommercialHtml(row)}</div>
-            <div class="no-sales-history">
+            <div class="no-sales-facts" data-label="Anúncios e estoque">
+              <span><small>Anúncios ativos</small><strong>${Number(row.active_listings || 0).toLocaleString("pt-BR")}</strong></span>
+              <span><small>Estoque</small><strong>${Number(row.current_stock || 0).toLocaleString("pt-BR")}</strong></span>
+              <span><small>Tipos</small><strong>${escapeText((row.listing_types || []).join(" e ") || "-")}</strong></span>
+            </div>
+            <span class="no-sales-last-sale" data-label="Última venda">${row.last_sale_at ? formatDateBR(row.last_sale_at) : "Sem venda sincronizada"}</span>
+            <div class="no-sales-prices" data-label="Preços e margens atuais">${skuCommercialHtml(row)}</div>
+            <div class="no-sales-history" data-label="Histórico e disponibilidade">
+              <strong>${row.available_days == null ? "Disponibilidade não registrada" : `${Number(row.available_days).toLocaleString("pt-BR")} dia(s) disponível com estoque`}</strong>
+              ${row.available_since ? `<span>Desde ${formatDateBR(row.available_since)}</span>` : ""}
               <span>Primeira identificação: ${row.first_seen_at ? formatDateBR(row.first_seen_at) : "Não registrada"}</span>
               <span>Reativação: ${row.last_reactivated_at ? formatDateBR(row.last_reactivated_at) : "Não registrada"}</span>
               <span>Retorno de estoque: ${row.last_restocked_at ? formatDateBR(row.last_restocked_at) : "Não registrado"}</span>
-            </div>
-            <div class="no-sales-history">
-              <strong>${row.available_days == null ? "—" : `${Number(row.available_days).toLocaleString("pt-BR")} dia(s)`}</strong>
-              <span>${row.available_since ? `Desde ${formatDateBR(row.available_since)}` : ""}</span>
-              <small>${escapeText(row.availability_note || "Histórico não registrado")}</small>
+              ${row.availability_note ? `<small>${escapeText(row.availability_note)}</small>` : ""}
             </div>
           </article>
         `).join("")}
@@ -4691,7 +4916,7 @@ function renderStatistics() {
     : "";
   const messages = (data.warnings || []).map((message) => `<div class="notice warning-notice">${escapeText(message)}</div>`).join("");
   results.innerHTML = `${warning}${messages}${paginationHtml("statisticsPage", pageInfo)}${pageInfo.items.length ? `
-    <div class="statistics-table" role="table" aria-label="SKUs vendidos">
+    <div class="statistics-table sku-statistics-table report-cards-mobile" role="table" aria-label="SKUs vendidos">
       <div class="statistics-table-head" role="row">
         <span>Posição</span><span>Produto e SKU</span><span>Contas</span><span>Unidades</span><span>Pedidos</span><span>Flex confirmado</span><span>Valor</span><span>Estoque ideal</span>
       </div>
@@ -4702,11 +4927,11 @@ function renderStatistics() {
             ${row.thumbnail ? `<img src="${escapeAttr(row.thumbnail)}" alt="${escapeAttr(row.product)}" loading="lazy" />` : `<span class="statistics-thumb-empty"></span>`}
             <span><strong>${escapeText(row.product)}</strong><small>SKU ${escapeText(row.sku)}</small></span>
           </div>
-          <span class="statistics-accounts">${(row.accounts || []).map((account) => `<em>${escapeText(account)}</em>`).join("")}</span>
-          <strong class="statistics-units">${Number(row.units || 0).toLocaleString("pt-BR")}</strong>
-          <span>${Number(row.orders || 0).toLocaleString("pt-BR")}</span>
-          <span class="statistics-flex">${Number(row.flex_units || 0).toLocaleString("pt-BR")}</span>
-          <strong>${money.format(row.revenue || 0)}</strong>
+          <span class="statistics-accounts" data-label="Contas">${(row.accounts || []).map((account) => `<em>${escapeText(account)}</em>`).join("")}</span>
+          <strong class="statistics-units" data-label="Unidades">${Number(row.units || 0).toLocaleString("pt-BR")}</strong>
+          <span data-label="Pedidos">${Number(row.orders || 0).toLocaleString("pt-BR")}</span>
+          <span class="statistics-flex" data-label="Flex confirmado">${Number(row.flex_units || 0).toLocaleString("pt-BR")}</span>
+          <strong data-label="Valor">${money.format(row.revenue || 0)}</strong>
           <button class="mini-button stock-calculator-button" type="button" data-stock-calculator="${pageInfo.start + index}">Calcular</button>
         </article>
       `).join("")}
@@ -5066,16 +5291,16 @@ function renderSalesReport() {
         <article class="sales-report-row">
           ${row.thumbnail ? `<img src="${escapeAttr(row.thumbnail)}" alt="" loading="lazy" />` : `<span class="statistics-thumb-empty"></span>`}
           <div class="sales-report-product"><div class="sales-report-product-title"><strong>${escapeText(row.product)}</strong>${row.flex ? `<span class="sales-flex-badge">FLEX</span>` : ""}</div><small>${escapeText(row.account)} · SKU ${escapeText(row.sku)} · ${escapeText(orderLabel(row))}</small><small>${formatDateBR(saleDisplayDate(row))}</small></div>
-          <span><small>Qtd.</small><strong>${Number(row.quantity || 0)}</strong></span>
-          <span><small>Venda</small><strong>${money.format(row.gross_amount || 0)}</strong></span>
-          <span><small>Tarifa de venda</small><strong>${row.percentage_fee_amount == null ? "Não disponível" : money.format(row.percentage_fee_amount)}</strong></span>
-          <span><small>Custo fixo</small><strong>${row.fixed_fee_amount == null ? "Não disponível" : money.format(row.fixed_fee_amount)}</strong></span>
-          <span><small>Frete</small><strong>${row.shipping_amount == null ? "Não disponível" : money.format(row.shipping_amount)}</strong></span>
-          <span class="${reimbursement.className}" title="${escapeAttr(reimbursement.title)}"><small>Estorno</small><strong>${escapeText(reimbursement.label)}</strong></span>
-          <span><small>Transportadora Flex</small><strong>${row.flex ? money.format(row.flex_carrier_cost_amount || 0) : "Não se aplica"}</strong></span>
-          <span><small>Líquido</small><strong>${row.net_amount == null ? "Calculando" : money.format(row.net_amount)}</strong></span>
-          <span><small>Custo</small><strong>${row.cost_amount == null ? "Sem custo" : money.format(row.cost_amount)}</strong></span>
-          <span class="${row.profit_status === "profit" ? "profit-positive" : row.profit_status === "loss" ? "profit-negative" : ""}"><small>Resultado</small><strong>${row.profit_amount == null ? "Sem custo" : money.format(row.profit_amount)}</strong><em>${row.profit_percentage == null ? "" : `${row.profit_percentage >= 0 ? "+" : ""}${Number(row.profit_percentage).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`}</em></span>
+          <span class="sales-value"><small>Qtd.</small><strong>${Number(row.quantity || 0)}</strong></span>
+          <span class="sales-value"><small>Venda</small><strong>${money.format(row.gross_amount || 0)}</strong></span>
+          <span class="sales-value"><small>Tarifa de venda</small><strong>${row.percentage_fee_amount == null ? "Não disponível" : money.format(row.percentage_fee_amount)}</strong></span>
+          <span class="sales-value"><small>Custo fixo</small><strong>${row.fixed_fee_amount == null ? "Não disponível" : money.format(row.fixed_fee_amount)}</strong></span>
+          <span class="sales-value"><small>Frete</small><strong>${row.shipping_amount == null ? "Não disponível" : money.format(row.shipping_amount)}</strong></span>
+          <span class="sales-value ${reimbursement.className}" title="${escapeAttr(reimbursement.title)}"><small>Estorno</small><strong>${escapeText(reimbursement.label)}</strong></span>
+          <span class="sales-value"><small>Transportadora Flex</small><strong>${row.flex ? money.format(row.flex_carrier_cost_amount || 0) : "Não se aplica"}</strong></span>
+          <span class="sales-value"><small>Líquido</small><strong>${row.net_amount == null ? "Calculando" : money.format(row.net_amount)}</strong></span>
+          <span class="sales-value"><small>Custo</small><strong>${row.cost_amount == null ? "Sem custo" : money.format(row.cost_amount)}</strong></span>
+          <span class="sales-value ${row.profit_status === "profit" ? "profit-positive" : row.profit_status === "loss" ? "profit-negative" : ""}"><small>Resultado</small><strong>${row.profit_amount == null ? "Sem custo" : money.format(row.profit_amount)}</strong><em>${row.profit_percentage == null ? "" : `${row.profit_percentage >= 0 ? "+" : ""}${Number(row.profit_percentage).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`}</em></span>
         </article>`;
       }).join("") || `<div class="notice">Nenhuma venda encontrada no período.</div>`}
     </div>${paginationHtml("salesReportPage", pageInfo)}`;
@@ -5321,8 +5546,13 @@ async function loadBrandSalesReport() {
   }
 }
 
-function currentReportFilters(reportType) {
+function currentReportFilters(reportType, button) {
   if (reportType === "sales_goals") return window.salesGoalsPage.filters();
+  if (reportType === "price_changes") {
+    const filters = priceChangeFilters();
+    if (button?.dataset.exportGroup === "detail") filters.group = "detail";
+    return filters;
+  }
   if (reportType === "dashboard_catalog") return {};
   if (reportType === "dashboard_stock") {
     return {
@@ -5424,7 +5654,7 @@ async function downloadReport(button) {
       body: JSON.stringify({
         report_type: reportType,
         format,
-        filters: currentReportFilters(reportType),
+        filters: currentReportFilters(reportType, button),
         statistics_job_id: reportType === "statistics"
           ? state.statisticsJobId
           : reportType === "sales"
@@ -6434,18 +6664,23 @@ function renderUsers() {
     manager: "Gestor",
     operator: "Operador",
     viewer: "Leitura",
+    custom: "Personalizado",
   };
+  if (canManageUsers() && !state.accessProfiles && !state.accessProfilesLoading) loadAccessProfiles();
+  const profiles = state.accessProfiles || [];
+  const profileName = (id) => profiles.find((profile) => profile.id === id)?.name || "perfil não encontrado";
+  fillProfileSelects();
   const users = state.data.users || [];
   const editableRoles = canManageOAuth()
-    ? ["master", "admin", "manager", "operator", "viewer"]
-    : ["admin", "manager", "operator", "viewer"];
+    ? ["master", "admin", "manager", "operator", "viewer", "custom"]
+    : ["admin", "manager", "operator", "viewer", "custom"];
   list.innerHTML = users.map((user) => `
     <details class="user-card">
       <summary>
         <span class="user-avatar">${(user.name || user.email || "U").slice(0, 1).toUpperCase()}</span>
         <span>
           <strong>${user.name}</strong>
-          <span class="meta-row"><span>${user.email}</span><span>${roleLabels[user.role] || user.role}</span><span>${user.status || "ativo"}</span></span>
+          <span class="meta-row"><span>${user.email}</span><span>${roleLabels[user.role] || user.role}${user.role === "custom" ? `: ${escapeText(profileName(user.profile_id))}` : ""}</span><span>${user.status || "ativo"}</span></span>
         </span>
         <span class="edit-user-button">Editar</span>
       </summary>
@@ -6456,6 +6691,9 @@ function renderUsers() {
           <select name="role">
             ${editableRoles.map((role) => `<option value="${role}" ${user.role === role ? "selected" : ""}>${roleLabels[role]}</option>`).join("")}
           </select>
+        </label>
+        <label data-profile-field ${user.role === "custom" ? "" : "hidden"}>Perfil de acesso
+          <select name="profile_id" data-profile-select data-selected="${escapeAttr(user.profile_id || "")}">${profileOptions(user.profile_id)}</select>
         </label>
         <label>Status
           <select name="status">
@@ -6468,6 +6706,80 @@ function renderUsers() {
       </form>
     </details>
   `).join("") || `<div class="notice">Nenhum usuário criado neste workspace.</div>`;
+  renderAccessProfiles();
+}
+
+function profileOptions(selected = "") {
+  const profiles = state.accessProfiles || [];
+  return `<option value="">${profiles.length ? "Selecione o perfil" : "Crie um perfil de acesso primeiro"}</option>${profiles.map((profile) => `<option value="${escapeAttr(profile.id)}" ${profile.id === selected ? "selected" : ""}>${escapeText(profile.name)}</option>`).join("")}`;
+}
+
+function fillProfileSelects() {
+  document.querySelectorAll("#users-form [data-profile-select]").forEach((select) => {
+    const current = select.value;
+    select.innerHTML = profileOptions(current);
+  });
+}
+
+async function loadAccessProfiles() {
+  state.accessProfilesLoading = true;
+  try {
+    const result = await api("/api/access-profiles", { manualProgress: false, retryPrompt: false });
+    state.accessProfiles = result.profiles || [];
+    state.accessCatalog = { pages: result.pages || [], reports: result.reports || [] };
+  } catch (error) {
+    state.accessProfiles = [];
+    showToast(error.message || "Não foi possível carregar os perfis de acesso.", "error");
+  } finally {
+    state.accessProfilesLoading = false;
+    if (state.route === "usuarios") renderUsers();
+  }
+}
+
+function renderAccessProfiles() {
+  const list = document.querySelector("#access-profiles-list");
+  if (!list || !canManageUsers()) return;
+  const catalog = state.accessCatalog || { pages: [], reports: [] };
+  const pageLabel = Object.fromEntries(catalog.pages.map((page) => [page.key, page.label]));
+  const reportLabel = Object.fromEntries(catalog.reports.map((report) => [report.key, report.label]));
+  const users = state.data?.users || [];
+  const profiles = state.accessProfiles || [];
+  list.innerHTML = state.accessProfilesLoading && !state.accessProfiles
+    ? `<div class="notice">Carregando perfis de acesso...</div>`
+    : profiles.map((profile) => {
+      const members = users.filter((user) => user.role === "custom" && user.profile_id === profile.id);
+      return `<article class="access-profile-card">
+        <header><strong>${escapeText(profile.name)}</strong><span class="access-mode ${profile.can_edit ? "edit" : "read"}">${profile.can_edit ? "Consulta e alterações" : "Somente consulta"}</span></header>
+        ${profile.description ? `<p>${escapeText(profile.description)}</p>` : ""}
+        <div class="access-chips">${(profile.pages || []).map((key) => `<span>${escapeText(pageLabel[key] || key)}</span>`).join("")}</div>
+        ${(profile.reports || []).length ? `<small>Relatórios: ${(profile.reports || []).map((key) => escapeText(reportLabel[key] || key)).join(", ")}</small>` : ""}
+        <small>${members.length ? `Usuários: ${members.map((user) => escapeText(user.name || user.email)).join(", ")}` : "Nenhum usuário com este perfil"}</small>
+        <div class="report-actions"><button class="mini-button" type="button" data-access-profile-edit="${escapeAttr(profile.id)}">Editar</button><button class="mini-button danger-button" type="button" data-access-profile-delete="${escapeAttr(profile.id)}">Excluir</button></div>
+      </article>`;
+    }).join("") || `<div class="notice">Nenhum perfil criado. Clique em “Novo perfil” para criar, por exemplo, um acesso só para Compras e alguns relatórios.</div>`;
+}
+
+function openAccessProfileForm(profile = null) {
+  const form = document.querySelector("#access-profile-form");
+  if (!form) return;
+  const catalog = state.accessCatalog || { pages: [], reports: [] };
+  const pages = new Set(profile?.pages || []);
+  const reports = new Set(profile?.reports || []);
+  form.hidden = false;
+  form.elements.id.value = profile?.id || "";
+  form.elements.name.value = profile?.name || "";
+  form.elements.description.value = profile?.description || "";
+  form.elements.can_edit.checked = Boolean(profile?.can_edit);
+  document.querySelector("#access-profile-form-title").textContent = profile ? `Editar perfil: ${profile.name}` : "Novo perfil de acesso";
+  let lastGroup = "";
+  document.querySelector("#access-profile-pages").innerHTML = catalog.pages.map((page) => {
+    const heading = page.group !== lastGroup ? `<span class="access-group">${escapeText(page.group)}</span>` : "";
+    lastGroup = page.group;
+    return `${heading}<label><input type="checkbox" name="pages" value="${escapeAttr(page.key)}" ${pages.has(page.key) ? "checked" : ""} /> ${escapeText(page.label)}</label>`;
+  }).join("");
+  document.querySelector("#access-profile-reports").innerHTML = catalog.reports.map((report) => `<label><input type="checkbox" name="reports" value="${escapeAttr(report.key)}" ${reports.has(report.key) ? "checked" : ""} /> ${escapeText(report.label)}</label>`).join("");
+  form.scrollIntoView({ behavior: "smooth", block: "start" });
+  form.elements.name.focus();
 }
 
 function renderCopyItems() {
@@ -6773,6 +7085,7 @@ document.addEventListener("click", (event) => {
   if (key === "brandSalesReportPage") renderBrandSalesReport();
   if (key === "salesReportPage") renderSalesReport();
   if (key === "equalizationPage") renderEqualizationReports();
+  if (key === "priceChangesPage") renderPriceChanges();
   if (key === "costsPage") renderCosts();
   if (key === "purchasePage") renderPurchases();
   if (key === "returnsPage") loadReturns(true);
@@ -9095,8 +9408,63 @@ document.querySelector("#users-form").addEventListener("submit", async (event) =
   });
   state.data.users = result.users;
   formEl.reset();
+  formEl.querySelector("[data-profile-field]")?.setAttribute("hidden", "");
   showToast("Usuário criado com sucesso.");
   renderUsers();
+});
+
+document.addEventListener("change", (event) => {
+  const roleSelect = event.target.closest('#page-usuarios select[name="role"]');
+  if (!roleSelect) return;
+  const field = roleSelect.closest("form")?.querySelector("[data-profile-field]");
+  if (field) field.hidden = roleSelect.value !== "custom";
+});
+
+document.querySelector("#access-profile-new")?.addEventListener("click", () => openAccessProfileForm());
+document.querySelector("#access-profile-cancel")?.addEventListener("click", () => {
+  document.querySelector("#access-profile-form").hidden = true;
+});
+
+document.querySelector("#access-profiles-list")?.addEventListener("click", async (event) => {
+  const edit = event.target.closest("[data-access-profile-edit]");
+  if (edit) {
+    openAccessProfileForm((state.accessProfiles || []).find((profile) => profile.id === edit.dataset.accessProfileEdit));
+    return;
+  }
+  const remove = event.target.closest("[data-access-profile-delete]");
+  if (!remove) return;
+  const profile = (state.accessProfiles || []).find((item) => item.id === remove.dataset.accessProfileDelete);
+  if (!profile || !window.confirm(`Excluir o perfil "${profile.name}"?`)) return;
+  try {
+    const result = await api("/api/access-profiles/delete", { method: "POST", body: JSON.stringify({ id: profile.id }) });
+    state.accessProfiles = result.profiles || [];
+    showToast("Perfil de acesso excluído.");
+    renderUsers();
+  } catch (error) {
+    showToast(error.message || "Não foi possível excluir o perfil.", "error");
+  }
+});
+
+document.querySelector("#access-profile-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const body = {
+    id: form.elements.id.value,
+    name: form.elements.name.value,
+    description: form.elements.description.value,
+    can_edit: form.elements.can_edit.checked,
+    pages: [...form.querySelectorAll('input[name="pages"]:checked')].map((input) => input.value),
+    reports: [...form.querySelectorAll('input[name="reports"]:checked')].map((input) => input.value),
+  };
+  try {
+    const result = await api("/api/access-profiles/save", { method: "POST", body: JSON.stringify(body) });
+    state.accessProfiles = result.profiles || [];
+    form.hidden = true;
+    showToast(`Perfil "${result.profile?.name || body.name}" salvo.`);
+    renderUsers();
+  } catch (error) {
+    showToast(error.message || "Não foi possível salvar o perfil.", "error");
+  }
 });
 
 document.querySelector("#users-list").addEventListener("submit", async (event) => {

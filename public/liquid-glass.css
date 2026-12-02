@@ -4561,3 +4561,163 @@ html:root body .analytics-subcategory { border-top: 1px dashed var(--line, rgba(
 html:root body .analytics-subcategory > span:first-child { padding-left: 18px; }
 html:root body .analytics-flex-card .analytics-legend-bar i { background: #22c55e; }
 html:root body .analytics-empty-line { margin: 0; padding: 12px; color: var(--muted, #9aa0aa); }
+/* 33. Perfis de acesso e alterações de preço */
+html:root body .access-profiles-panel { margin-top: 18px; }
+html:root body .access-profiles-panel .panel-heading small { display: block; max-width: 760px; color: var(--muted, #9aa0aa); margin-top: 4px; }
+html:root body .access-profiles-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+html:root body .access-profiles-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+html:root body .access-profile-card { display: grid; gap: 8px; padding: 14px; border-radius: 14px; border: 1px solid var(--line, rgba(255,255,255,.1)); background: rgba(127,127,127,.05); }
+html:root body .access-profile-card header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+html:root body .access-profile-card header strong { font-size: 15px; }
+html:root body .access-profile-card p { margin: 0; color: var(--muted, #9aa0aa); font-size: 13px; }
+html:root body .access-profile-card small { color: var(--muted, #9aa0aa); font-size: 12px; }
+html:root body .access-mode { font-size: 11px; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+html:root body .access-mode.read { background: rgba(59,130,246,.15); color: #93c5fd; }
+html:root body .access-mode.edit { background: rgba(34,197,94,.15); color: #86efac; }
+html:root body .access-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+html:root body .access-chips span { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line, rgba(255,255,255,.14)); }
+html:root body .access-profile-form { display: grid; gap: 14px; padding: 16px; border-radius: 14px; border: 1px solid var(--line, rgba(255,255,255,.12)); }
+html:root body .access-profile-form[hidden] { display: none; }
+html:root body .access-profile-form h3 { margin: 0; }
+html:root body .access-profile-form > label { display: grid; gap: 6px; max-width: 560px; }
+html:root body .access-profile-form fieldset { border: 1px solid var(--line, rgba(255,255,255,.1)); border-radius: 12px; padding: 12px 14px; margin: 0; }
+html:root body .access-profile-form legend { padding: 0 6px; font-weight: 600; }
+html:root body .access-profile-form legend small { font-weight: 400; color: var(--muted, #9aa0aa); }
+html:root body .access-check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 16px; align-items: center; }
+html:root body .access-check-grid label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+html:root body .access-check-grid .access-group { grid-column: 1 / -1; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted, #9aa0aa); margin-top: 6px; }
+html:root body .access-edit-toggle { display: flex !important; align-items: flex-start; gap: 10px; }
+html:root body .access-edit-toggle span { display: grid; gap: 2px; }
+html:root body .access-edit-toggle small { color: var(--muted, #9aa0aa); }
+html:root body .price-changes-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 12px 0 16px; }
+html:root body .price-changes-filters label { display: grid; gap: 4px; min-width: 150px; }
+html:root body .price-changes-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 14px; }
+html:root body .price-changes-kpis article { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line, rgba(255,255,255,.1)); display: grid; gap: 4px; }
+html:root body .price-changes-kpis span { font-size: 12px; color: var(--muted, #9aa0aa); }
+html:root body .price-changes-kpis strong { font-size: 20px; }
+html:root body .price-changes-groups { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+html:root body .price-changes-groups button { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: transparent; color: inherit; cursor: pointer; font-size: 13px; }
+html:root body .price-changes-groups button.active { background: #facc15; color: #111827; border-color: #facc15; font-weight: 600; }
+html:root body .price-changes-table td small { display: block; color: var(--muted, #9aa0aa); font-size: 11px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html:root body .price-changes-detail-title { margin: 22px 0 8px; }
+html:root body .price-up { color: #f97316; }
+html:root body .price-down { color: #22c55e; }html:root body .sidebar nav a[hidden], html:root body .sidebar nav .nav-group[hidden] { display: none !important; }html:root body.access-limited .sidebar nav { align-content: start; grid-auto-rows: max-content; }
+/* 34. Relatório de SKUs ativos sem venda: 6 colunas sem sobreposição; cartões no celular */
+html:root body .no-sales-statistics-table { overflow-x: visible; }
+html:root body .no-sales-statistics-table .statistics-table-head,
+html:root body .no-sales-statistics-table .statistics-row {
+  grid-template-columns: 40px minmax(220px, 2fr) minmax(110px, .75fr) minmax(100px, .7fr) minmax(215px, 1.25fr) minmax(200px, 1.3fr);
+  min-width: 0;
+  gap: 16px;
+  align-items: start;
+}
+html:root body .no-sales-statistics-table .statistics-row { padding: 14px; }
+html:root body .no-sales-statistics-table .statistics-row > * { min-width: 0; }
+html:root body .no-sales-statistics-table .statistics-rank { align-self: start; }
+html:root body .no-sales-product { display: grid; gap: 8px; min-width: 0; }
+html:root body .no-sales-product .statistics-product strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+html:root body .no-sales-product :is(.statistics-accounts, .statistics-item-ids) { display: flex; flex-wrap: wrap; gap: 4px; }
+html:root body .no-sales-product :is(.statistics-accounts, .statistics-item-ids) em { font-style: normal; font-size: 11px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); white-space: nowrap; }
+html:root body .no-sales-facts { display: grid; gap: 6px; }
+html:root body .no-sales-facts span { display: grid; gap: 1px; }
+html:root body .no-sales-facts small { color: var(--muted); font-size: 11px; }
+html:root body .no-sales-last-sale { font-size: 13px; overflow-wrap: anywhere; }
+html:root body .no-sales-prices .sku-commercial { margin-top: 0; min-width: 0; }
+html:root body .no-sales-prices .sku-commercial > div { grid-template-columns: 64px minmax(0, auto) minmax(0, 1fr); align-items: baseline; }
+html:root body .no-sales-prices .sku-commercial > div > :is(small, span) { overflow-wrap: anywhere; min-width: 0; }
+html:root body .no-sales-history { display: grid; gap: 4px; font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+html:root body .no-sales-history > strong { font-size: 13px; }
+
+/* Tabelas de relatório viram cartões no celular: cada célula mostra o próprio rótulo. */
+@media (max-width: 900px) {
+  html:root body .report-cards-mobile { overflow: visible; border: 0; background: transparent; }
+  html:root body .report-cards-mobile .statistics-table-head { display: none; }
+  html:root body .report-cards-mobile .statistics-row {
+    grid-template-columns: 1fr 1fr; min-width: 0; gap: 12px; padding: 14px; margin-bottom: 12px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--panel);
+  }
+  html:root body .report-cards-mobile .statistics-row > .statistics-rank { grid-column: 1 / -1; justify-self: start; }
+  html:root body .report-cards-mobile .statistics-row > :is(.no-sales-product, .no-sales-prices, .no-sales-history) { grid-column: 1 / -1; }
+  html:root body .report-cards-mobile .statistics-row > [data-label]::before {
+    content: attr(data-label); display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em;
+  }
+  html:root body .report-cards-mobile .no-sales-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html:root body .report-cards-mobile .no-sales-facts::before { grid-column: 1 / -1; }
+}
+@media (max-width: 520px) {
+  html:root body .report-cards-mobile .statistics-row { grid-template-columns: 1fr; }
+}
+/* 35. Vendas por período: valores em 2 linhas de 5 (sem estourar a página) e cartões no celular, sem esconder valores */
+html:root body .sales-report-row {
+  grid-template-columns: 56px minmax(220px, 1.5fr) repeat(5, minmax(96px, 1fr));
+  gap: 8px 14px; align-items: start;
+}
+html:root body .sales-report-row > :is(img, .statistics-thumb-empty, .sales-report-product) { grid-row: span 2; }
+html:root body .sales-report-row > * { min-width: 0; }
+html:root body .sales-report-row > .sales-value { display: grid !important; gap: 1px; overflow-wrap: anywhere; }
+html:root body .sales-report-product strong { overflow-wrap: anywhere; }
+@media (max-width: 1050px) {
+  html:root body .sales-report-row { grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+  html:root body .sales-report-row > :is(img, .statistics-thumb-empty) { grid-row: auto; }
+  html:root body .sales-report-row > .sales-report-product { grid-row: auto; grid-column: 2 / -1; }
+  html:root body .sales-report-row > .sales-value:nth-child(3n+3) { grid-column-start: 2; }
+}
+@media (max-width: 520px) {
+  html:root body .sales-report-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  html:root body .sales-report-row > :is(img, .statistics-thumb-empty) { display: none; }
+  html:root body .sales-report-row > .sales-report-product { grid-column: 1 / -1; }
+  html:root body .sales-report-row > .sales-value:nth-child(3n+3) { grid-column-start: auto; }
+}
+/* 36. Tabelas largas de relatório: coluna do produto fixa ao rolar (computador) e cartões rotulados (celular) */
+html:root body :is(.brand-report-table-wrap, .purchase-table-wrap, .equalization-table-wrap) :is(th, td):first-child {
+  position: sticky; left: 0; z-index: 2; background: var(--panel, #15171c);
+  box-shadow: 8px 0 12px -10px rgba(0, 0, 0, .55);
+}
+html:root body :is(.brand-report-table-wrap, .purchase-table-wrap, .equalization-table-wrap) th:first-child { z-index: 3; }
+html:root body .brand-report-table td:first-child { min-width: 300px; max-width: 380px; }
+@media (max-width: 760px) {
+  html:root body :is(.brand-report-table-wrap, .purchase-table-wrap, .equalization-table-wrap, .analytics-table-wrap) {
+    overflow: visible !important; border: 0 !important; background: transparent !important; box-shadow: none !important;
+  }
+  html:root body table.responsive-table { min-width: 0 !important; width: 100% !important; border: 0; }
+  html:root body table.responsive-table thead { display: none; }
+  html:root body table.responsive-table :is(tbody, tr, td) { display: block; width: auto; }
+  html:root body table.responsive-table tbody tr {
+    margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px;
+    background: var(--panel, #15171c);
+  }
+  html:root body table.responsive-table tbody td {
+    display: grid; grid-template-columns: minmax(96px, 38%) minmax(0, 1fr); gap: 10px; align-items: baseline;
+    padding: 5px 0 !important; border: 0 !important; text-align: left !important; white-space: normal !important;
+    position: static !important; box-shadow: none !important; background: transparent !important; min-width: 0 !important; max-width: none !important;
+    overflow-wrap: anywhere;
+  }
+  html:root body table.responsive-table tbody td::before {
+    content: attr(data-label); color: var(--muted); font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .02em;
+  }
+  html:root body table.responsive-table tbody td:first-child { display: block; padding-bottom: 8px !important; margin-bottom: 4px; border-bottom: 1px solid var(--line) !important; }
+  html:root body table.responsive-table tbody td:first-child::before { display: none; }
+  html:root body table.responsive-table tbody td[colspan] { display: block; }
+  html:root body table.responsive-table tbody td[colspan]::before { display: none; }
+}
+/* 37. Estatísticas por SKU em cartões no celular; preços/margens sem quebrar letra a letra */
+@media (max-width: 900px) {
+  html:root body .report-cards-mobile.sku-statistics-table .statistics-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html:root body .report-cards-mobile.sku-statistics-table .statistics-row > :is(.statistics-product, .statistics-accounts) { grid-column: 1 / -1; }
+  html:root body .report-cards-mobile.sku-statistics-table .statistics-row > .stock-calculator-button { grid-column: 1 / -1; justify-self: start; }
+  html:root body .report-cards-mobile .statistics-product { min-width: 0; }
+  html:root body .report-cards-mobile .statistics-product strong { white-space: normal; overflow-wrap: anywhere; }
+  html:root body .report-cards-mobile .statistics-accounts { display: flex; flex-wrap: wrap; gap: 4px; }
+  html:root body .sku-commercial > div > :nth-child(3) { grid-column: 2 / -1; }
+}
+@media (max-width: 520px) {
+  html:root body .report-cards-mobile.sku-statistics-table .statistics-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}@media (max-width: 760px) {
+  html:root body table.responsive-table tbody td > * { grid-column: 2; min-width: 0; }
+  html:root body table.responsive-table tbody td:first-child > *,
+  html:root body table.responsive-table tbody td[colspan] > * { grid-column: auto; }
+  html:root body table.purchase-table.responsive-table tbody td:nth-child(2) { display: block; }
+  html:root body table.purchase-table.responsive-table tbody td:nth-child(2)::before { display: block; margin-bottom: 6px; }
+}@media (max-width: 760px) {
+  html:root body table.responsive-table tbody td { row-gap: 2px; padding: 6px 0 !important; }
+}
